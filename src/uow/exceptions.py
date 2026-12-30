@@ -20,3 +20,7 @@ class CyclicDependencyError(UoWError):
 
 class DirtyEntityError(UoWError):
     pass
+
+
+class InvalidConfigError(UoWError):
+    pass

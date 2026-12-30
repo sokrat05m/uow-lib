@@ -3,6 +3,7 @@ from uow.exceptions import (
     CyclicDependencyError,
     DirtyEntityError,
     DuplicateEntityError,
+    InvalidConfigError,
     UnregisteredEntityError,
     UntrackedEntityError,
     UoWError,
@@ -39,6 +40,7 @@ __all__ = [
     "UnregisteredEntityError",
     "DuplicateEntityError",
     "DirtyEntityError",
+    "InvalidConfigError",
     "UntrackedEntityError",
     "CyclicDependencyError",
 ]

@@ -24,6 +24,7 @@ class BaseUnitOfWork[ConnectionT, MapperT]:
         connection: ConnectionT,
         registry: InstrumentationRegistry,
     ) -> None:
+        registry.depth_levels()
         self._connection = connection
         self._registry = registry
         self._identity_map = IdentityMap()

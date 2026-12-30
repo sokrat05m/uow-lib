@@ -319,7 +319,9 @@ identity `(type, key)`.
 
 ### Dependency-aware flush ordering
 
-Use `depends_on` in `EntityConfig` to express cross-entity ordering.
+Use `depends_on` in `EntityConfig` to express cross-entity ordering. When a
+child relationship specifies `parent_key`, the child's dependency on the parent
+is inferred automatically, so `depends_on` does not need to repeat it.
 
 The library computes dependency depth and orders operations as follows:
 
@@ -329,6 +331,23 @@ The library computes dependency depth and orders operations as follows:
 
 Within the same dependency depth, the original first-seen order is preserved.
 Circular dependency graphs raise `CyclicDependencyError`.
+
+### Registry validation
+
+Registry validation runs automatically with no extra call required:
+
+- `register(config)` validates per-entity settings immediately (non-empty
+  `identity_key`, existing `children` and `exclude_from_tracking` attributes,
+  no child attribute excluded from tracking, non-blank `parent_key`, frozen
+  embedded dataclasses).
+- Cross-entity checks (valid `identity_key` attributes including injected
+  `parent_key`s, registered `children` and `depends_on` targets, and cycle
+  detection) run automatically when constructing
+  `InstrumentationRegistry([...])` with a batch of configs, or once on the
+  first `UnitOfWork(connection, registry)` (cached until another `register()`).
+
+Structural mismatches raise `InvalidConfigError`; cycles raise
+`CyclicDependencyError`.
 
 ### Transactional semantics
 
@@ -432,6 +451,7 @@ EntityConfig(
 |-----------|---------|
 | `UoWError` | Base exception |
 | `UnregisteredEntityError` | No `EntityConfig` registered for entity type |
+| `InvalidConfigError` | Entity configuration in `InstrumentationRegistry` is invalid |
 | `DuplicateEntityError` | Another tracked object already uses the same identity |
 | `DirtyEntityError` | Cannot refresh an entity that has uncommitted changes |
 | `UntrackedEntityError` | Operation requires an entity tracked by this Unit of Work |
