@@ -1,4 +1,18 @@
+import enum
+from typing import Final, Literal
+
 from uow.exceptions import DuplicateEntityError
+
+
+class _Missing(enum.Enum):
+    MISSING = "MISSING"
+
+    def __bool__(self) -> Literal[False]:
+        return False
+
+
+MISSING: Final = _Missing.MISSING
+type MissingType = Literal[_Missing.MISSING]
 
 
 class IdentityMap:
@@ -10,10 +24,10 @@ class IdentityMap:
 
     def put(
         self,
-        entity_type: type,
         key: tuple[object, ...],
         entity: object,
     ) -> None:
+        entity_type = type(entity)
         map_key = (entity_type, key)
         if map_key in self._map:
             raise DuplicateEntityError(

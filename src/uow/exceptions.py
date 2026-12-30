@@ -16,3 +16,7 @@ class UntrackedEntityError(UoWError):
 
 class CyclicDependencyError(UoWError):
     pass
+
+
+class DirtyEntityError(UoWError):
+    pass

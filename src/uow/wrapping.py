@@ -41,6 +41,34 @@ class CollectionInstrumentor:
         self._wrap_tracked(entity, config, lazy=True)
         self._wrap_dirty(entity, config)
 
+    @staticmethod
+    def unwrap(entity: object, config: EntityConfig) -> None:
+        for attr_name, child_spec in config.children.items():
+            if not isinstance(child_spec, (ListOf, SetOf)):
+                continue
+            value = getattr(entity, attr_name, None)
+            if isinstance(value, TrackedList):
+                object.__setattr__(
+                    entity,
+                    attr_name,
+                    list(list.__iter__(value)),
+                )
+            elif isinstance(value, TrackedSet):
+                object.__setattr__(
+                    entity,
+                    attr_name,
+                    set(set.__iter__(value)),
+                )
+
+        for attr_name in config.tracked_attrs:
+            value = getattr(entity, attr_name, None)
+            if isinstance(value, DirtyList):
+                object.__setattr__(entity, attr_name, list(value))
+            elif isinstance(value, DirtySet):
+                object.__setattr__(entity, attr_name, set(value))
+            elif isinstance(value, DirtyDict):
+                object.__setattr__(entity, attr_name, dict(value))
+
     def _wrap_tracked(
         self,
         entity: object,

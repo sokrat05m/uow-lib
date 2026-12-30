@@ -295,8 +295,23 @@ lazy; they are registered during `register_clean`.
 The built-in identity map guarantees at most one tracked instance per entity
 identity `(type, key)`.
 
-- registering two different tracked objects with the same non-empty identity
-  raises `DuplicateEntityError`
+- `get(entity_type, key)` looks up a persisted entity by single or composite
+  key: returns the entity if tracked and live, `None` if marked `DELETED`
+  (before `flush()`), or `MISSING` (`MissingType`, falsy sentinel) if absent
+- `get_many(entity_type, keys)` deduplicates `keys` and returns
+  `(found, missing)` where `DELETED` and empty keys are excluded from both
+- `register_clean(entity, *, refresh=False)` and
+  `register_clean_many(entities, *, refresh=False)` deduplicate freshly loaded
+  rows against the identity map:
+  - if absent, registers the entity as `CLEAN` and returns it
+  - if already tracked and `refresh=False`, returns the existing instance
+    without overwriting uncommitted changes
+  - if already tracked and `refresh=True` (e.g. after `SELECT ... FOR UPDATE`),
+    refreshes a clean instance in-place and returns the same instance, or
+    raises `DirtyEntityError` atomically if the entity or its tracked children
+    have uncommitted changes
+  - if marked `DELETED`, returns `None` (and `register_clean_many` filters it
+    out)
 - all-`None` identities are treated as empty and are not inserted into the
   identity map until after a successful flush/commit cycle
 - entity type is part of the key, so different entity classes may reuse the
@@ -418,6 +433,7 @@ EntityConfig(
 | `UoWError` | Base exception |
 | `UnregisteredEntityError` | No `EntityConfig` registered for entity type |
 | `DuplicateEntityError` | Another tracked object already uses the same identity |
+| `DirtyEntityError` | Cannot refresh an entity that has uncommitted changes |
 | `UntrackedEntityError` | Operation requires an entity tracked by this Unit of Work |
 | `CyclicDependencyError` | `depends_on` contains a cycle |
 

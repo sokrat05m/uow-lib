@@ -1,11 +1,13 @@
 from uow.collections import TrackedList, TrackedSet
 from uow.exceptions import (
     CyclicDependencyError,
+    DirtyEntityError,
     DuplicateEntityError,
     UnregisteredEntityError,
     UntrackedEntityError,
     UoWError,
 )
+from uow.identity import MISSING, MissingType
 from uow.instrumentation import (
     CollectionOfEmbedded,
     EmbeddedOf,
@@ -26,6 +28,8 @@ __all__ = [
     "GenericDataMapper",
     "InstrumentationRegistry",
     "ListOf",
+    "MISSING",
+    "MissingType",
     "SetOf",
     "SingleOf",
     "TrackedList",
@@ -34,6 +38,7 @@ __all__ = [
     "UoWError",
     "UnregisteredEntityError",
     "DuplicateEntityError",
+    "DirtyEntityError",
     "UntrackedEntityError",
     "CyclicDependencyError",
 ]

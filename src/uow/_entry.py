@@ -19,6 +19,7 @@ class _TrackedEntry:
         "config",
         "single_children",
         "collection_refs",
+        "collection_members",
     )
 
     def __init__(
@@ -29,6 +30,11 @@ class _TrackedEntry:
         config: EntityConfig,
         single_children: dict[str, object | None],
         collection_refs: dict[str, Iterable[object] | None],
+        collection_members: dict[
+            str,
+            tuple[int, ...] | frozenset[int] | None,
+        ]
+        | None = None,
     ) -> None:
         self.entity = entity
         self.state = state
@@ -36,3 +42,6 @@ class _TrackedEntry:
         self.config = config
         self.single_children = single_children
         self.collection_refs = collection_refs
+        self.collection_members = (
+            {} if collection_members is None else collection_members
+        )

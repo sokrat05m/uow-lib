@@ -185,15 +185,17 @@ class TestDataclassIdNew:
 
 
 class TestDataclassIdIdentityMap:
-    def test_duplicate_identity_raises(self, user_uow: UnitOfWork) -> None:
+    def test_duplicate_identity_returns_existing(
+        self,
+        user_uow: UnitOfWork,
+    ) -> None:
         uid = UserId(uuid4())
         user1 = User(entity_id=uid, full_name="Alice")
         user2 = User(entity_id=uid, full_name="Bob")
 
-        user_uow.register_clean(user1)
-
-        with pytest.raises(DuplicateEntityError):
-            user_uow.register_clean(user2)
+        assert user_uow.register_clean(user1) is user1
+        assert user_uow.register_clean(user2) is user1
+        assert user1.full_name == "Alice"
 
     def test_different_ids_coexist(self, user_uow: UnitOfWork) -> None:
         user1 = User(entity_id=UserId(uuid4()), full_name="Alice")

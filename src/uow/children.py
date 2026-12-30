@@ -1,7 +1,8 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Callable
 
 from uow._entry import _EntityState, _TrackedEntry
+from uow.collections import TrackedList, TrackedSet
 from uow.instrumentation import EntityConfig, ListOf, SetOf, SingleOf
 
 
@@ -10,7 +11,7 @@ class ChildTracker:
         self,
         entries: dict[int, _TrackedEntry],
         register_new: Callable[[object], None],
-        register_clean: Callable[[object], None],
+        register_clean: Callable[[object], object],
     ) -> None:
         self._entries = entries
         self._register_new = register_new
@@ -131,6 +132,14 @@ class ChildTracker:
         return result
 
     @staticmethod
+    def iter_collection_raw(collection: Iterable[object]) -> Iterator[object]:
+        if isinstance(collection, TrackedList):
+            return list.__iter__(collection)
+        if isinstance(collection, TrackedSet):
+            return set.__iter__(collection)
+        return iter(collection)
+
+    @staticmethod
     def snapshot_collection_refs(
         entity: object,
         config: EntityConfig,
@@ -140,4 +149,38 @@ class ChildTracker:
             if not isinstance(child_spec, (ListOf, SetOf)):
                 continue
             result[attr_name] = getattr(entity, attr_name, None)
+        return result
+
+    @classmethod
+    def snapshot_collections(cls, entry: _TrackedEntry) -> None:
+        entry.collection_refs = cls.snapshot_collection_refs(
+            entry.entity,
+            entry.config,
+        )
+        entry.collection_members = cls.snapshot_collection_members(
+            entry.entity,
+            entry.config,
+        )
+
+    @classmethod
+    def snapshot_collection_members(
+        cls,
+        entity: object,
+        config: EntityConfig,
+    ) -> dict[str, tuple[int, ...] | frozenset[int] | None]:
+        result: dict[str, tuple[int, ...] | frozenset[int] | None] = {}
+        for attr_name, child_spec in config.children.items():
+            if not isinstance(child_spec, (ListOf, SetOf)):
+                continue
+            collection = getattr(entity, attr_name, None)
+            if collection is None:
+                result[attr_name] = None
+            elif isinstance(child_spec, ListOf):
+                result[attr_name] = tuple(
+                    id(item) for item in cls.iter_collection_raw(collection)
+                )
+            else:
+                result[attr_name] = frozenset(
+                    id(item) for item in cls.iter_collection_raw(collection)
+                )
         return result
