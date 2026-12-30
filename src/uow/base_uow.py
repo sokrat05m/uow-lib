@@ -290,6 +290,7 @@ class BaseUnitOfWork[ConnectionT, MapperT]:
             if entry.state is _EntityState.DELETED:
                 if entry.tracker:
                     entry.tracker.uninstall()
+                CollectionInstrumentor.unwrap(entry.entity, entry.config)
                 identity = self._get_identity(entry.entity, entry.config)
                 if not self._is_identity_empty(identity):
                     self._identity_map.remove(type(entry.entity), identity)

@@ -18,8 +18,8 @@ class UnitOfWork(BaseUnitOfWork[Connection, GenericDataMapper[Any]]):
         try:
             self._flush()
             self._post_flush_cleanup()
-        except Exception:
-            self._rollback_and_detach()
+        except BaseException as exc:
+            self._rollback_on_error(exc)
             raise
 
     def commit(self) -> None:
@@ -27,12 +27,15 @@ class UnitOfWork(BaseUnitOfWork[Connection, GenericDataMapper[Any]]):
             self._flush()
             self._post_flush_cleanup()
             self._connection.commit()
-        except Exception:
-            self._rollback_and_detach()
+        except BaseException as exc:
+            self._rollback_on_error(exc)
             raise
 
     def rollback(self) -> None:
-        self._rollback_and_detach()
+        try:
+            self._connection.rollback()
+        finally:
+            self._detach_all()
 
     def _flush(self) -> None:
         operations = self._build_operations()
@@ -47,8 +50,12 @@ class UnitOfWork(BaseUnitOfWork[Connection, GenericDataMapper[Any]]):
             elif op_type is OpType.DELETE:
                 mapper.delete(entities)
 
-    def _rollback_and_detach(self) -> None:
+    def _rollback_on_error(self, original: BaseException) -> None:
         try:
             self._connection.rollback()
+        except Exception as rollback_err:
+            original.add_note(
+                f"Rollback failed during error recovery: {rollback_err!r}",
+            )
         finally:
             self._detach_all()

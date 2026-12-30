@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Iterable
 from dataclasses import dataclass
 from unittest.mock import AsyncMock
@@ -13,12 +14,15 @@ from conftest import (
 )
 
 from uow import (
+    MISSING,
     EntityConfig,
     GenericDataMapper,
     InstrumentationRegistry,
+    ListOf,
     UnitOfWork,
 )
 from uow.flush import sort_operations
+from uow.tracking import _TRACKER_ATTR
 
 
 class TestRegisterClean:
@@ -326,3 +330,214 @@ class TestCommit:
         assert new_item in item_mapper.saved
         assert delivery in delivery_mapper.deleted
         assert new_delivery in delivery_mapper.saved
+
+
+class FailingAsyncOrderMapper(FakeOrderMapper):
+    async def update(self, entities: Iterable[Order]) -> None:
+        raise RuntimeError("mapper failed")
+
+
+class TestRollbackAndCleanup:
+    @pytest.mark.asyncio
+    async def test_commit_connection_error_rolls_back_and_detaches(
+        self,
+        order_uow: UnitOfWork,
+        fake_connection: AsyncMock,
+    ) -> None:
+        item = OrderItem(id=10, product="Widget", qty=1)
+        order = Order(id=1, customer="Alice", items=[item], delivery=None)
+        deleted_item = OrderItem(id=11, product="Old", qty=1)
+        deleted_order = Order(
+            id=2,
+            customer="Bob",
+            items=[deleted_item],
+            delivery=None,
+        )
+        order_uow.register_clean(order)
+        order_uow.register_clean(deleted_order)
+        order.customer = "Alicia"
+        order_uow.register_deleted(deleted_order)
+        fake_connection.commit.side_effect = RuntimeError("commit failed")
+
+        with pytest.raises(RuntimeError, match="commit failed"):
+            await order_uow.commit()
+
+        fake_connection.rollback.assert_awaited_once_with()
+        assert order_uow._entries == {}
+        assert order_uow._mappers == {}
+        assert order_uow.get(Order, 1) is MISSING
+        assert order_uow.get(Order, 2) is MISSING
+        assert not hasattr(order, _TRACKER_ATTR)
+        assert not hasattr(deleted_order, _TRACKER_ATTR)
+        assert type(order.items) is list
+        assert type(deleted_order.items) is list
+
+    @pytest.mark.asyncio
+    async def test_commit_mapper_error_rolls_back_and_detaches(
+        self,
+        fake_connection: AsyncMock,
+    ) -> None:
+        registry = InstrumentationRegistry()
+        registry.register(
+            EntityConfig(
+                entity_type=Order,
+                identity_key=("id",),
+                mapper_type=FailingAsyncOrderMapper,
+                children={"items": ListOf(OrderItem)},
+                depends_on=[],
+            ),
+        )
+        registry.register(
+            EntityConfig(
+                entity_type=OrderItem,
+                identity_key=("id",),
+                mapper_type=FakeItemMapper,
+                children={},
+                depends_on=[Order],
+            ),
+        )
+        uow = UnitOfWork(fake_connection, registry)
+        order = Order(id=1, customer="Alice", items=[], delivery=None)
+        uow.register_clean(order)
+        order.customer = "Bob"
+
+        with pytest.raises(RuntimeError, match="mapper failed"):
+            await uow.commit()
+
+        fake_connection.rollback.assert_awaited_once_with()
+        fake_connection.commit.assert_not_awaited()
+        assert uow._entries == {}
+        assert uow._mappers == {}
+        assert uow.get(Order, 1) is MISSING
+        assert not hasattr(order, _TRACKER_ATTR)
+        assert type(order.items) is list
+
+    @pytest.mark.asyncio
+    async def test_commit_preserves_original_error_when_rollback_fails(
+        self,
+        order_uow: UnitOfWork,
+        fake_connection: AsyncMock,
+    ) -> None:
+        order = Order(id=1, customer="Alice", items=[], delivery=None)
+        order_uow.register_clean(order)
+        order.customer = "Bob"
+        fake_connection.commit.side_effect = RuntimeError("commit failed")
+        fake_connection.rollback.side_effect = ConnectionError(
+            "connection lost",
+        )
+
+        with pytest.raises(RuntimeError, match="commit failed") as exc_info:
+            await order_uow.commit()
+
+        assert any(
+            "connection lost" in note
+            for note in getattr(exc_info.value, "__notes__", ())
+        )
+        assert order_uow._entries == {}
+        assert order_uow._mappers == {}
+        assert order_uow.get(Order, 1) is MISSING
+        assert not hasattr(order, _TRACKER_ATTR)
+        assert type(order.items) is list
+
+    @pytest.mark.asyncio
+    async def test_flush_preserves_original_error_when_rollback_fails(
+        self,
+        fake_connection: AsyncMock,
+    ) -> None:
+        registry = InstrumentationRegistry()
+        registry.register(
+            EntityConfig(
+                entity_type=Order,
+                identity_key=("id",),
+                mapper_type=FailingAsyncOrderMapper,
+                children={},
+                depends_on=[],
+            ),
+        )
+        uow = UnitOfWork(fake_connection, registry)
+        order = Order(id=1, customer="Alice", items=[], delivery=None)
+        uow.register_clean(order)
+        order.customer = "Bob"
+        fake_connection.rollback.side_effect = ConnectionError(
+            "connection lost",
+        )
+
+        with pytest.raises(RuntimeError, match="mapper failed") as exc_info:
+            await uow.flush()
+
+        assert any(
+            "connection lost" in note
+            for note in getattr(exc_info.value, "__notes__", ())
+        )
+        assert uow._entries == {}
+        assert uow._mappers == {}
+        assert not hasattr(order, _TRACKER_ATTR)
+
+    @pytest.mark.asyncio
+    async def test_commit_cancelled_rolls_back_and_detaches(
+        self,
+        order_uow: UnitOfWork,
+        fake_connection: AsyncMock,
+    ) -> None:
+        started = asyncio.Event()
+        block = asyncio.Event()
+
+        async def slow_commit() -> None:
+            started.set()
+            await block.wait()
+
+        fake_connection.commit.side_effect = slow_commit
+        order = Order(id=1, customer="Alice", items=[], delivery=None)
+        order_uow.register_clean(order)
+        order.customer = "Bob"
+
+        task = asyncio.create_task(order_uow.commit())
+        await started.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        fake_connection.rollback.assert_awaited_once_with()
+        assert order_uow._entries == {}
+        assert order_uow._mappers == {}
+        assert order_uow.get(Order, 1) is MISSING
+        assert not hasattr(order, _TRACKER_ATTR)
+        assert type(order.items) is list
+
+    @pytest.mark.asyncio
+    async def test_rollback_detaches_when_connection_rollback_fails(
+        self,
+        order_uow: UnitOfWork,
+        fake_connection: AsyncMock,
+    ) -> None:
+        order = Order(id=1, customer="Alice", items=[], delivery=None)
+        order_uow.register_clean(order)
+        fake_connection.rollback.side_effect = ConnectionError(
+            "connection lost",
+        )
+
+        with pytest.raises(ConnectionError, match="connection lost"):
+            await order_uow.rollback()
+
+        assert order_uow._entries == {}
+        assert order_uow._mappers == {}
+        assert order_uow.get(Order, 1) is MISSING
+        assert not hasattr(order, _TRACKER_ATTR)
+        assert type(order.items) is list
+
+    @pytest.mark.asyncio
+    async def test_flush_unwraps_collections_on_deleted_entity(
+        self,
+        order_uow: UnitOfWork,
+    ) -> None:
+        item = OrderItem(id=10, product="Widget", qty=1)
+        order = Order(id=1, customer="Alice", items=[item], delivery=None)
+        order_uow.register_clean(order)
+        order_uow.register_deleted(order)
+
+        await order_uow.flush()
+
+        assert type(order.items) is list
+        assert not hasattr(order, _TRACKER_ATTR)
+        assert order_uow.get(Order, 1) is MISSING

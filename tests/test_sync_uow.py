@@ -4,8 +4,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from uow import EntityConfig, InstrumentationRegistry, ListOf, SingleOf
+from uow import (
+    MISSING,
+    EntityConfig,
+    InstrumentationRegistry,
+    ListOf,
+    SingleOf,
+)
 from uow.sync import GenericDataMapper, UnitOfWork
+from uow.tracking import _TRACKER_ATTR
 
 
 @dataclass
@@ -240,3 +247,79 @@ def test_full_cycle_uses_sync_save_update_and_delete(
     assert new_item in item_mapper.saved
     assert delivery in delivery_mapper.deleted
     assert new_delivery in delivery_mapper.saved
+
+
+def test_commit_connection_error_rolls_back_and_detaches_including_deleted(
+    sync_uow: UnitOfWork,
+    sync_connection: Mock,
+) -> None:
+    order = SyncOrder(
+        id=1,
+        customer="Alice",
+        items=[SyncOrderItem(id=10, product="Widget", qty=1)],
+    )
+    deleted_order = SyncOrder(
+        id=2,
+        customer="Bob",
+        items=[SyncOrderItem(id=11, product="Old", qty=1)],
+    )
+    sync_uow.register_clean(order)
+    sync_uow.register_clean(deleted_order)
+    order.customer = "Alicia"
+    sync_uow.register_deleted(deleted_order)
+    sync_connection.commit.side_effect = RuntimeError("commit failed")
+
+    with pytest.raises(RuntimeError, match="commit failed"):
+        sync_uow.commit()
+
+    sync_connection.rollback.assert_called_once_with()
+    assert sync_uow._entries == {}
+    assert sync_uow._mappers == {}
+    assert sync_uow.get(SyncOrder, 1) is MISSING
+    assert sync_uow.get(SyncOrder, 2) is MISSING
+    assert not hasattr(order, _TRACKER_ATTR)
+    assert not hasattr(deleted_order, _TRACKER_ATTR)
+    assert type(order.items) is list
+    assert type(deleted_order.items) is list
+
+
+def test_commit_preserves_original_error_when_rollback_fails(
+    sync_uow: UnitOfWork,
+    sync_connection: Mock,
+) -> None:
+    order = SyncOrder(id=1, customer="Alice")
+    sync_uow.register_clean(order)
+    order.customer = "Bob"
+    sync_connection.commit.side_effect = RuntimeError("commit failed")
+    sync_connection.rollback.side_effect = ConnectionError("connection lost")
+
+    with pytest.raises(RuntimeError, match="commit failed") as exc_info:
+        sync_uow.commit()
+
+    assert any(
+        "connection lost" in note
+        for note in getattr(exc_info.value, "__notes__", ())
+    )
+    assert sync_uow._entries == {}
+    assert sync_uow._mappers == {}
+    assert sync_uow.get(SyncOrder, 1) is MISSING
+    assert not hasattr(order, _TRACKER_ATTR)
+    assert type(order.items) is list
+
+
+def test_rollback_detaches_when_connection_rollback_fails(
+    sync_uow: UnitOfWork,
+    sync_connection: Mock,
+) -> None:
+    order = SyncOrder(id=1, customer="Alice")
+    sync_uow.register_clean(order)
+    sync_connection.rollback.side_effect = ConnectionError("connection lost")
+
+    with pytest.raises(ConnectionError, match="connection lost"):
+        sync_uow.rollback()
+
+    assert sync_uow._entries == {}
+    assert sync_uow._mappers == {}
+    assert sync_uow.get(SyncOrder, 1) is MISSING
+    assert not hasattr(order, _TRACKER_ATTR)
+    assert type(order.items) is list
