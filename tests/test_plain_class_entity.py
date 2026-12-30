@@ -256,6 +256,152 @@ class TestPlainClassEntity:
         assert ops == []
 
 
+class AnnotatedInitEntity:
+    def __init__(self, entity_id: int | None, title: str) -> None:
+        normalized: str = title.strip()
+        self._id: int | None = entity_id
+        self._title: str = normalized
+        self._note: str | None
+
+    def rename(self, title: str) -> None:
+        self._title = title
+
+
+class UnpackedInitEntity:
+    def __init__(
+        self,
+        entity_id: int | None,
+        values: list[int],
+    ) -> None:
+        self._id: int | None = entity_id
+        self._first = self._second = 0
+        self._head, *self._tail = values
+
+
+class FakeAnnotatedInitMapper(GenericDataMapper[AnnotatedInitEntity]):
+    def __init__(self, connection: object) -> None:
+        self.saved: list[AnnotatedInitEntity] = []
+        self.updated: list[AnnotatedInitEntity] = []
+        self.deleted: list[AnnotatedInitEntity] = []
+
+    async def save(self, entities: Iterable[AnnotatedInitEntity]) -> None:
+        self.saved.extend(entities)
+
+    async def update(self, entities: Iterable[AnnotatedInitEntity]) -> None:
+        self.updated.extend(entities)
+
+    async def delete(self, entities: Iterable[AnnotatedInitEntity]) -> None:
+        self.deleted.extend(entities)
+
+
+class FakeUnpackedInitMapper(GenericDataMapper[UnpackedInitEntity]):
+    def __init__(self, connection: object) -> None:
+        self.saved: list[UnpackedInitEntity] = []
+        self.updated: list[UnpackedInitEntity] = []
+        self.deleted: list[UnpackedInitEntity] = []
+
+    async def save(self, entities: Iterable[UnpackedInitEntity]) -> None:
+        self.saved.extend(entities)
+
+    async def update(self, entities: Iterable[UnpackedInitEntity]) -> None:
+        self.updated.extend(entities)
+
+    async def delete(self, entities: Iterable[UnpackedInitEntity]) -> None:
+        self.deleted.extend(entities)
+
+
+@pytest.fixture
+def annotated_init_uow() -> UnitOfWork:
+    reg = InstrumentationRegistry()
+    reg.register(
+        EntityConfig(
+            entity_type=AnnotatedInitEntity,
+            identity_key=("_id",),
+            mapper_type=FakeAnnotatedInitMapper,
+        ),
+    )
+    return UnitOfWork(AsyncMock(), reg)
+
+
+@pytest.fixture
+def unpacked_init_uow() -> UnitOfWork:
+    reg = InstrumentationRegistry()
+    reg.register(
+        EntityConfig(
+            entity_type=UnpackedInitEntity,
+            identity_key=("_id",),
+            mapper_type=FakeUnpackedInitMapper,
+        ),
+    )
+    return UnitOfWork(AsyncMock(), reg)
+
+
+class TestAnnotatedAndComplexInitTracking:
+    def test_tracked_attrs_includes_annotated_init_fields_only(self) -> None:
+        config = EntityConfig(
+            entity_type=AnnotatedInitEntity,
+            identity_key=("_id",),
+            mapper_type=FakeAnnotatedInitMapper,
+        )
+        assert config.tracked_attrs == frozenset(
+            {"_id", "_title", "_note"},
+        )
+
+    def test_annotated_init_attr_change_produces_update(
+        self,
+        annotated_init_uow: UnitOfWork,
+    ) -> None:
+        entity = AnnotatedInitEntity(entity_id=1, title="Draft")
+        annotated_init_uow.register_clean(entity)
+
+        entity.rename("Published")
+
+        ops = annotated_init_uow._build_operations()
+        assert len(ops) == 1
+        op_type, entity_type, entities = ops[0]
+        assert op_type.value == "update"
+        assert entity_type is AnnotatedInitEntity
+        assert entities == [entity]
+
+    @pytest.mark.asyncio
+    async def test_annotated_init_commit_calls_mapper(
+        self,
+        annotated_init_uow: UnitOfWork,
+    ) -> None:
+        entity = AnnotatedInitEntity(entity_id=1, title="Draft")
+        annotated_init_uow.register_clean(entity)
+        entity.rename("Published")
+
+        await annotated_init_uow.commit()
+
+        mapper = annotated_init_uow._mappers[AnnotatedInitEntity]
+        assert isinstance(mapper, FakeAnnotatedInitMapper)
+        assert entity in mapper.updated
+
+    def test_chained_and_unpacked_init_attrs_tracked(
+        self,
+        unpacked_init_uow: UnitOfWork,
+    ) -> None:
+        config = EntityConfig(
+            entity_type=UnpackedInitEntity,
+            identity_key=("_id",),
+            mapper_type=FakeUnpackedInitMapper,
+        )
+        assert config.tracked_attrs == frozenset(
+            {"_id", "_first", "_second", "_head", "_tail"},
+        )
+
+        entity = UnpackedInitEntity(entity_id=1, values=[10, 20, 30])
+        unpacked_init_uow.register_clean(entity)
+
+        entity._second = 99
+
+        ops = unpacked_init_uow._build_operations()
+        assert len(ops) == 1
+        assert ops[0][0].value == "update"
+        assert ops[0][2] == [entity]
+
+
 class TestInheritedPlainClassEntity:
     def test_no_changes_no_update(self, employee_uow: UnitOfWork) -> None:
         emp = Employee(entity_id=1, department="Engineering")

@@ -38,6 +38,33 @@ class CollectionOfEmbedded:
 type ChildSpec = ListOf | SingleOf | SetOf | EmbeddedOf | CollectionOfEmbedded
 
 
+def _get_self_param_name(tree: ast.Module) -> str:
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            params = node.args.posonlyargs or node.args.args
+            if params:
+                return params[0].arg
+    return "self"
+
+
+def _collect_self_attrs(
+    target: ast.expr,
+    self_name: str,
+    attrs: set[str],
+) -> None:
+    if (
+        isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == self_name
+    ):
+        attrs.add(target.attr)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for element in target.elts:
+            _collect_self_attrs(element, self_name, attrs)
+    elif isinstance(target, ast.Starred):
+        _collect_self_attrs(target.value, self_name, attrs)
+
+
 def _extract_init_attrs(cls: type) -> set[str]:
     init = cls.__dict__.get("__init__")
     if init is None or not inspect.isfunction(init):
@@ -47,16 +74,14 @@ def _extract_init_attrs(cls: type) -> set[str]:
     except OSError:
         return set()
     tree = ast.parse(source)
+    self_name = _get_self_param_name(tree)
     attrs: set[str] = set()
     for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Attribute)
-            and isinstance(node.targets[0].value, ast.Name)
-            and node.targets[0].value.id == "self"
-        ):
-            attrs.add(node.targets[0].attr)
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                _collect_self_attrs(target, self_name, attrs)
+        elif isinstance(node, ast.AnnAssign):
+            _collect_self_attrs(node.target, self_name, attrs)
     return attrs
 
 
