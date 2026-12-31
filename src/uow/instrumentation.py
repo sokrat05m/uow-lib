@@ -4,6 +4,7 @@ import textwrap
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 from uow.exceptions import (
     CyclicDependencyError,
@@ -105,7 +106,7 @@ def _extract_entity_attrs(entity_type: type) -> frozenset[str]:
 class EntityConfig:
     entity_type: type
     identity_key: tuple[str, ...]
-    mapper_type: Callable[[object], object]
+    mapper_type: Callable[[Any], object]
     children: dict[str, ChildSpec] = field(default_factory=dict)
     depends_on: list[type] = field(default_factory=list)
     exclude_from_tracking: frozenset[str] = field(default_factory=frozenset)

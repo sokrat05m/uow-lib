@@ -17,8 +17,13 @@ from uow import (
     SingleOf,
     UnitOfWork,
 )
+from uow.asyncio import Connection as AsyncConnection
 from uow.flush import OpType, sort_operations
-from uow.sync import UnitOfWork as SyncUnitOfWork
+from uow.sync import (
+    Connection as SyncConnection,
+    GenericDataMapper as SyncGenericDataMapper,
+    UnitOfWork as SyncUnitOfWork,
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +91,24 @@ class NoopMapper[T](GenericDataMapper[T]):
     async def save(self, entities: Iterable[T]) -> None: ...
     async def update(self, entities: Iterable[T]) -> None: ...
     async def delete(self, entities: Iterable[T]) -> None: ...
+
+
+class TypedAsyncMapper(GenericDataMapper[Leaf]):
+    def __init__(self, connection: AsyncConnection) -> None:
+        self._connection = connection
+
+    async def save(self, entities: Iterable[Leaf]) -> None: ...
+    async def update(self, entities: Iterable[Leaf]) -> None: ...
+    async def delete(self, entities: Iterable[Leaf]) -> None: ...
+
+
+class TypedSyncMapper(SyncGenericDataMapper[Branch]):
+    def __init__(self, connection: SyncConnection) -> None:
+        self._connection = connection
+
+    def save(self, entities: Iterable[Branch]) -> None: ...
+    def update(self, entities: Iterable[Branch]) -> None: ...
+    def delete(self, entities: Iterable[Branch]) -> None: ...
 
 
 class TestParentKeyDerivedDependencies:
@@ -517,3 +540,24 @@ class TestAutomaticRegistryValidation:
             match="depends_on references unregistered entity Root",
         ):
             UnitOfWork(AsyncMock(), registry)
+
+    def test_entity_config_accepts_mappers_with_concrete_connection_types(
+        self,
+    ) -> None:
+        registry = InstrumentationRegistry(
+            [
+                EntityConfig(
+                    entity_type=Leaf,
+                    identity_key=("id",),
+                    mapper_type=TypedAsyncMapper,
+                ),
+                EntityConfig(
+                    entity_type=Branch,
+                    identity_key=("id",),
+                    mapper_type=TypedSyncMapper,
+                ),
+            ],
+        )
+
+        assert registry.get(Leaf).mapper_type is TypedAsyncMapper
+        assert registry.get(Branch).mapper_type is TypedSyncMapper

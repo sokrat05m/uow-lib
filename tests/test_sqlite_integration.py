@@ -1,7 +1,7 @@
 import sqlite3
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass
-from typing import cast
+from typing import Any
 
 import aiosqlite
 import pytest
@@ -38,8 +38,8 @@ class SyncSQLiteConnection(SyncConnection):
 
 
 class SyncTodoMapper(SyncGenericDataMapper[Todo]):
-    def __init__(self, connection: object) -> None:
-        self._db = cast("SyncSQLiteConnection", connection).db
+    def __init__(self, connection: SyncSQLiteConnection) -> None:
+        self._db = connection.db
 
     def save(self, entities: Iterable[Todo]) -> None:
         for entity in entities:
@@ -80,8 +80,8 @@ class AsyncSQLiteConnection(AsyncConnection):
 
 
 class AsyncTodoMapper(AsyncGenericDataMapper[Todo]):
-    def __init__(self, connection: object) -> None:
-        self._db = cast("AsyncSQLiteConnection", connection).db
+    def __init__(self, connection: AsyncSQLiteConnection) -> None:
+        self._db = connection.db
 
     async def save(self, entities: Iterable[Todo]) -> None:
         for entity in entities:
@@ -114,8 +114,7 @@ class FailingAsyncTodoMapper(AsyncTodoMapper):
 
 
 def build_registry(
-    mapper_type: type[SyncGenericDataMapper[Todo]]
-    | type[AsyncGenericDataMapper[Todo]],
+    mapper_type: Callable[[Any], object],
 ) -> InstrumentationRegistry:
     registry = InstrumentationRegistry()
     registry.register(
