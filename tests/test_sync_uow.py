@@ -6,11 +6,13 @@ import pytest
 
 from uow import (
     MISSING,
+    DuplicateEntityError,
     EntityConfig,
     InstrumentationRegistry,
     ListOf,
     SingleOf,
 )
+from uow._entry import _EntityState
 from uow.sync import GenericDataMapper, UnitOfWork
 from uow.tracking import _TRACKER_ATTR
 
@@ -323,3 +325,79 @@ def test_rollback_detaches_when_connection_rollback_fails(
     assert sync_uow.get(SyncOrder, 1) is MISSING
     assert not hasattr(order, _TRACKER_ATTR)
     assert type(order.items) is list
+
+
+def test_commit_cleans_state_only_after_connection_commit(
+    sync_uow: UnitOfWork,
+    sync_connection: Mock,
+) -> None:
+    updated_order = SyncOrder(id=1, customer="Alice")
+    deleted_order = SyncOrder(id=2, customer="Bob")
+    new_order = SyncOrder(id=3, customer="Carol")
+    sync_uow.register_clean(updated_order)
+    sync_uow.register_clean(deleted_order)
+    updated_order.customer = "Alicia"
+    sync_uow.register_deleted(deleted_order)
+    sync_uow.register_new(new_order)
+
+    observed_during_commit: dict[str, object] = {}
+
+    def inspect_during_commit() -> None:
+        updated_entry = sync_uow._entries[id(updated_order)]
+        new_entry = sync_uow._entries[id(new_order)]
+        deleted_entry = sync_uow._entries.get(id(deleted_order))
+        observed_during_commit["updated_dirty"] = (
+            updated_entry.tracker is not None
+            and updated_entry.tracker.is_dirty
+        )
+        observed_during_commit["new_state"] = new_entry.state
+        observed_during_commit["new_has_tracker"] = hasattr(
+            new_order,
+            _TRACKER_ATTR,
+        )
+        observed_during_commit["new_in_map"] = (
+            sync_uow.get(SyncOrder, 3) is not MISSING
+        )
+        observed_during_commit["deleted_state"] = (
+            None if deleted_entry is None else deleted_entry.state
+        )
+
+    sync_connection.commit.side_effect = inspect_during_commit
+
+    sync_uow.commit()
+
+    assert observed_during_commit == {
+        "updated_dirty": True,
+        "new_state": _EntityState.NEW,
+        "new_has_tracker": False,
+        "new_in_map": False,
+        "deleted_state": _EntityState.DELETED,
+    }
+    updated_entry = sync_uow._entries[id(updated_order)]
+    assert updated_entry.tracker is not None
+    assert not updated_entry.tracker.is_dirty
+    assert sync_uow._entries[id(new_order)].state is _EntityState.CLEAN
+    assert hasattr(new_order, _TRACKER_ATTR)
+    assert sync_uow.get(SyncOrder, 3) is new_order
+    assert id(deleted_order) not in sync_uow._entries
+    assert sync_uow.get(SyncOrder, 2) is MISSING
+
+
+def test_commit_duplicate_identity_rolls_back_before_commit(
+    sync_uow: UnitOfWork,
+    sync_connection: Mock,
+) -> None:
+    order1 = SyncOrder(id=1, customer="Alice")
+    order2 = SyncOrder(id=1, customer="Bob")
+    sync_uow.register_new(order1)
+    sync_uow.register_new(order2)
+
+    with pytest.raises(DuplicateEntityError):
+        sync_uow.commit()
+
+    sync_connection.commit.assert_not_called()
+    sync_connection.rollback.assert_called_once_with()
+    assert sync_uow._entries == {}
+    assert sync_uow._identity_map._map == {}
+    assert not hasattr(order1, _TRACKER_ATTR)
+    assert not hasattr(order2, _TRACKER_ATTR)

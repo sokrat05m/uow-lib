@@ -284,43 +284,29 @@ class BaseUnitOfWork[ConnectionT, MapperT]:
         return all(v is None for v in identity)
 
     def _post_flush_cleanup(self) -> None:
-        to_remove: list[int] = []
+        deleted_ids: list[int] = []
 
         for eid, entry in self._entries.items():
-            if entry.state is _EntityState.DELETED:
-                if entry.tracker:
-                    entry.tracker.uninstall()
-                CollectionInstrumentor.unwrap(entry.entity, entry.config)
-                identity = self._get_identity(entry.entity, entry.config)
-                if not self._is_identity_empty(identity):
-                    self._identity_map.remove(type(entry.entity), identity)
-                to_remove.append(eid)
-            else:
-                entry.state = _EntityState.CLEAN
-                entry.single_children = ChildTracker.snapshot_singles(
-                    entry.entity,
-                    entry.config,
-                )
-                if entry.tracker:
-                    entry.tracker.reset()
-                else:
-                    tracker = ChangeTracker(
-                        entry.entity,
-                        entry.config.tracked_attrs,
-                    )
-                    tracker.install()
-                    entry.tracker = tracker
-                    identity = self._get_identity(entry.entity, entry.config)
-                    if not self._is_identity_empty(identity):
-                        self._identity_map.put(
-                            identity,
-                            entry.entity,
-                        )
-                self._instrumentor.wrap_lazy(entry.entity, entry.config)
-                ChildTracker.snapshot_collections(entry)
+            if entry.state is not _EntityState.DELETED:
+                continue
+            if entry.tracker:
+                entry.tracker.uninstall()
+            CollectionInstrumentor.unwrap(entry.entity, entry.config)
+            identity = self._get_identity(entry.entity, entry.config)
+            entity_type = type(entry.entity)
+            if (
+                not self._is_identity_empty(identity)
+                and self._identity_map.get(entity_type, identity)
+                is entry.entity
+            ):
+                self._identity_map.remove(entity_type, identity)
+            deleted_ids.append(eid)
 
-        for eid in to_remove:
+        for eid in deleted_ids:
             del self._entries[eid]
+
+        for entry in self._entries.values():
+            self._finalize_flushed_entry(entry)
 
     def _detach_all(self) -> None:
         for entry in self._entries.values():
@@ -964,3 +950,50 @@ class BaseUnitOfWork[ConnectionT, MapperT]:
             child_entry = self._entries.get(child_id)
             if child_entry is not None:
                 self._detach_entry(child_entry)
+
+    def _ensure_unique_post_flush_identities(self) -> None:
+        removed: set[tuple[type, tuple[object, ...]]] = set()
+        additions: list[tuple[tuple[object, ...], object]] = []
+
+        for entry in self._entries.values():
+            identity = self._get_identity(entry.entity, entry.config)
+            if self._is_identity_empty(identity):
+                continue
+            entity_type = type(entry.entity)
+            if (
+                entry.state is _EntityState.DELETED
+                and self._identity_map.get(entity_type, identity)
+                is entry.entity
+            ):
+                removed.add((entity_type, identity))
+            elif (
+                entry.state is not _EntityState.DELETED
+                and entry.tracker is None
+            ):
+                additions.append((identity, entry.entity))
+
+        self._identity_map.ensure_can_put_many(additions, excluding=removed)
+
+    def _finalize_flushed_entry(self, entry: _TrackedEntry) -> None:
+        entry.state = _EntityState.CLEAN
+        entry.single_children = ChildTracker.snapshot_singles(
+            entry.entity,
+            entry.config,
+        )
+        if entry.tracker:
+            entry.tracker.reset()
+        else:
+            tracker = ChangeTracker(
+                entry.entity,
+                entry.config.tracked_attrs,
+            )
+            tracker.install()
+            entry.tracker = tracker
+            identity = self._get_identity(entry.entity, entry.config)
+            if not self._is_identity_empty(identity):
+                self._identity_map.put(
+                    identity,
+                    entry.entity,
+                )
+        self._instrumentor.wrap_lazy(entry.entity, entry.config)
+        ChildTracker.snapshot_collections(entry)

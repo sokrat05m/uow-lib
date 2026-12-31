@@ -1,4 +1,5 @@
 import enum
+from collections.abc import Iterable
 from typing import Final, Literal
 
 from uow.exceptions import DuplicateEntityError
@@ -40,3 +41,23 @@ class IdentityMap:
 
     def clear(self) -> None:
         self._map.clear()
+
+    def ensure_can_put_many(
+        self,
+        additions: Iterable[tuple[tuple[object, ...], object]],
+        *,
+        excluding: set[tuple[type, tuple[object, ...]]] | None = None,
+    ) -> None:
+        excluded = excluding or set()
+        seen: set[tuple[type, tuple[object, ...]]] = set()
+        for key, entity in additions:
+            entity_type = type(entity)
+            map_key = (entity_type, key)
+            if map_key in seen or (
+                map_key not in excluded and map_key in self._map
+            ):
+                raise DuplicateEntityError(
+                    f"{entity_type.__name__} with key {key} "
+                    "already registered",
+                )
+            seen.add(map_key)

@@ -17,6 +17,7 @@ class UnitOfWork(BaseUnitOfWork[Connection, GenericDataMapper[Any]]):
     async def flush(self) -> None:
         try:
             await self._flush()
+            self._ensure_unique_post_flush_identities()
             self._post_flush_cleanup()
         except BaseException as exc:
             await self._rollback_on_error(exc)
@@ -25,11 +26,12 @@ class UnitOfWork(BaseUnitOfWork[Connection, GenericDataMapper[Any]]):
     async def commit(self) -> None:
         try:
             await self._flush()
-            self._post_flush_cleanup()
+            self._ensure_unique_post_flush_identities()
             await self._connection.commit()
         except BaseException as exc:
             await self._rollback_on_error(exc)
             raise
+        self._post_flush_cleanup()
 
     async def rollback(self) -> None:
         try:

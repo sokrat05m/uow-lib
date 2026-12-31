@@ -21,6 +21,7 @@ from uow import (
     ListOf,
     UnitOfWork,
 )
+from uow._entry import _EntityState
 from uow.flush import sort_operations
 from uow.tracking import _TRACKER_ATTR
 
@@ -541,3 +542,78 @@ class TestRollbackAndCleanup:
         assert type(order.items) is list
         assert not hasattr(order, _TRACKER_ATTR)
         assert order_uow.get(Order, 1) is MISSING
+
+    @pytest.mark.asyncio
+    async def test_commit_cleans_state_only_after_connection_commit(
+        self,
+        order_uow: UnitOfWork,
+        fake_connection: AsyncMock,
+    ) -> None:
+        updated_order = Order(id=1, customer="Alice", items=[], delivery=None)
+        deleted_order = Order(id=2, customer="Bob", items=[], delivery=None)
+        new_order = Order(id=3, customer="Carol", items=[], delivery=None)
+        order_uow.register_clean(updated_order)
+        order_uow.register_clean(deleted_order)
+        updated_order.customer = "Alicia"
+        order_uow.register_deleted(deleted_order)
+        order_uow.register_new(new_order)
+
+        observed_during_commit: dict[str, object] = {}
+
+        async def inspect_during_commit() -> None:
+            updated_entry = order_uow._entries[id(updated_order)]
+            new_entry = order_uow._entries[id(new_order)]
+            deleted_entry = order_uow._entries.get(id(deleted_order))
+            observed_during_commit["updated_dirty"] = (
+                updated_entry.tracker is not None
+                and updated_entry.tracker.is_dirty
+            )
+            observed_during_commit["new_state"] = new_entry.state
+            observed_during_commit["new_has_tracker"] = hasattr(
+                new_order,
+                _TRACKER_ATTR,
+            )
+            observed_during_commit["new_in_map"] = (
+                order_uow.get(Order, 3) is not MISSING
+            )
+            observed_during_commit["deleted_state"] = (
+                None if deleted_entry is None else deleted_entry.state
+            )
+
+        fake_connection.commit.side_effect = inspect_during_commit
+
+        await order_uow.commit()
+
+        assert observed_during_commit == {
+            "updated_dirty": True,
+            "new_state": _EntityState.NEW,
+            "new_has_tracker": False,
+            "new_in_map": False,
+            "deleted_state": _EntityState.DELETED,
+        }
+        updated_entry = order_uow._entries[id(updated_order)]
+        assert updated_entry.tracker is not None
+        assert not updated_entry.tracker.is_dirty
+        assert order_uow._entries[id(new_order)].state is _EntityState.CLEAN
+        assert hasattr(new_order, _TRACKER_ATTR)
+        assert order_uow.get(Order, 3) is new_order
+        assert id(deleted_order) not in order_uow._entries
+        assert order_uow.get(Order, 2) is MISSING
+
+    @pytest.mark.asyncio
+    async def test_commit_allows_delete_and_reinsert_with_same_identity(
+        self,
+        order_uow: UnitOfWork,
+    ) -> None:
+        old_order = Order(id=1, customer="Old", items=[], delivery=None)
+        replacement = Order(id=1, customer="New", items=[], delivery=None)
+        order_uow.register_clean(old_order)
+        order_uow.register_deleted(old_order)
+        order_uow.register_new(replacement)
+
+        await order_uow.commit()
+
+        assert order_uow.get(Order, 1) is replacement
+        assert id(old_order) not in order_uow._entries
+        assert not hasattr(old_order, _TRACKER_ATTR)
+        assert hasattr(replacement, _TRACKER_ATTR)
